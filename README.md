@@ -1,513 +1,79 @@
-# Servicio de Conversación
+# QuickSpeak: conversation service
 
-Un servicio de conversación inteligente construido con Node.js y Express que se integra con Google Gemini AI, Azure Service Bus y MongoDB (Azure Cosmos DB). Este servicio proporciona chat interactivo con personas virtuales, gestión de diccionarios personales y recomendaciones de speakers para el aprendizaje de idiomas.
+The backend that ran the chats in QuickSpeak, a team project from 2025: an app to practice a language by chatting with AI characters. The user writes to a character, for example Aurora in Spanish or Hans in German, and Google Gemini answers in that character's personality and language.
 
-## Arquitectura
+This repository is only the conversation part. The service is no longer online.
 
+## The whole system
+
+| Part | What it did | Code |
+|---|---|---|
+| **Conversation service** | Characters, chats and personal dictionaries | this repository (Node, Express) |
+| Notification service | Reads events from a queue and sends them to the user in real time | [notification-service](https://github.com/lenokeckler/notification-service) (Python, FastAPI) |
+| User service | Accounts and login | [user_service_quickspeak](https://github.com/KthArg/user_service_quickspeak) (Java) |
+| Web app | Browser client | [quickspeak_web](https://github.com/KthArg/quickspeak_web) (Next.js) |
+| Android app | Phone client | [Quickspeak-Android](https://github.com/DavidMGDev/Quickspeak-Android) (Kotlin) |
+
+## What happens when a user sends a message
+
+1. The service finds the chat in Cosmos DB (through its MongoDB API), or creates it, and saves the message.
+2. It sends Gemini the character's personality and interests plus the last 10 messages.
+3. It saves the reply.
+4. It puts a `NEW_MESSAGE` event on an Azure Service Bus queue, for the notification service to read.
+5. It returns the reply.
+
+If the queue is not configured or fails, the chat still works. The error is only logged.
+
+## Endpoints
+
+| Method and path | What it does |
+|---|---|
+| `GET /health` | Says the process is running. It does not check the database. |
+| `GET /speakers/catalog` | All the characters |
+| `GET /speakers/saved`, `POST /speakers/add` | Placeholders: the first returns the first three characters, the second saves nothing |
+| `GET /chat/session/:sessionId` | A chat and its messages |
+| `POST /chat/session/:sessionId/message` | Sends a message (`userId` and `text` in the body) and returns the reply |
+| `GET /chats/recent?userId=` | The user's 10 latest chats |
+| `GET /dictionary/catalog?userId=` | The user's dictionaries |
+| `GET /dictionary/words?userId=&language=` | The words in one dictionary |
+| `POST /dictionary/words/update-translations` | Translates pending words with Gemini |
+| `POST /dictionary/words/:id/forget` | Deletes a word |
+
+## Run it
+
+You need Node 20, a MongoDB or Cosmos DB database, and a Gemini API key. Create a `.env` file:
+
+```env
+NODE_ENV=development
+MONGO_URI=mongodb://localhost:27017/quickspeak
+GEMINI_API_KEY=your-key
+# Optional
+SERVICE_BUS_CONNECTION_STRING=
+CORS_ORIGIN=http://localhost:3000
+PORT=3004
 ```
-conversation-service/
-├── src/
-│   ├── config/              # Configuración de base de datos
-│   │   └── database.js
-│   ├── controllers/         # Lógica de control de endpoints
-│   │   ├── chatController.js
-│   │   ├── dictionaryController.js
-│   │   └── speakerController.js
-│   ├── middleware/          # Middleware de seguridad y validación
-│   │   ├── auth.js
-│   │   ├── errorHandler.js
-│   │   └── validateSslCert.js
-│   ├── models/              # Modelos de datos Mongoose
-│   │   ├── ChatSession.js
-│   │   ├── Dictionary.js
-│   │   ├── Speaker.js
-│   │   └── Word.js
-│   ├── routes/              # Definición de rutas API
-│   │   ├── chats.js
-│   │   ├── dictionary.js
-│   │   └── speakers.js
-│   ├── scripts/             # Scripts de utilidad
-│   │   └── seedSpeakers.js
-│   ├── services/            # Lógica de negocio y AI
-│   │   ├── chatService.js
-│   │   ├── dictionaryService.js
-│   │   ├── geminiService.js
-│   │   └── speakerService.js
-│   └── utils/               # Utilidades de infraestructura
-│       └── serviceBusClient.js
-├── certs/                   # Certificados mTLS (opcional)
-├── .github/workflows/       # Pipeline CI/CD
-├── .env                     # Variables de entorno
-├── server.js                # Punto de entrada principal
-├── package.json             # Dependencias NPM
-└── Dockerfile               # Containerización
-```
-
-## ✨ Características
-
-- **Chat AI Interactivo**: Conexiones WebSocket para conversaciones en tiempo real con speakers virtuales
-- **Integración con Google Gemini 2.0**: Generación inteligente de respuestas basadas en personalidad
-- **API REST**: Operaciones CRUD completas para conversaciones, speakers y diccionarios
-- **Azure Service Bus**: Procesamiento asíncrono de notificaciones de eventos
-- **MongoDB (Azure Cosmos DB)**: Almacenamiento persistente de sesiones, speakers y palabras
-- **Autenticación JWT**: Autenticación y autorización segura de usuarios
-- **Speakers Virtuales**: 8+ personalidades predefinidas con rasgos culturales únicos
-- **Diccionario Personal**: Guardado y traducción de palabras a múltiples idiomas
-- **Soporte mTLS**: TLS mutuo opcional para entornos de producción
-- **Soporte CORS**: Intercambio de recursos de origen cruzado configurable
-
-## Inicio Rápido
-
-### Prerequisitos
-
-- Node.js 18+
-- MongoDB 6+ o Azure Cosmos DB API for MongoDB
-- Cuenta de Azure con:
-  - Namespace de Service Bus y cola
-- Clave de API de Google Gemini
-- Clave secreta JWT
-
-### Instalación
-
-1. Clonar el repositorio:
-
-```bash
-git clone <url-del-repositorio>
-cd conversation-service
-```
-
-2. Instalar dependencias:
 
 ```bash
 npm install
-```
-
-3. Configurar variables de entorno (crear archivo `.env`):
-
-```env
-# MongoDB / Azure Cosmos DB
-MONGO_URI=mongodb://<usuario>:<password>@<host>:10255/quickspeak?ssl=true&replicaSet=globaldb
-GEMINI_API_KEY=tu_clave_gemini_aqui
-
-# Azure Service Bus
-SERVICE_BUS_CONNECTION_STRING=Endpoint=sb://<namespace>.servicebus.windows.net/;SharedAccessKey=<key>
-NODE_ENV=development
-PORT=3004
-SKIP_MTLS=true
-
-# JWT Secret (debe coincidir con el User Service)
-JWT_SECRET=tu_clave_secreta_aqui
-
-# CORS Configuration
-CORS_ORIGINS=http://localhost:3000,https://quickspeak-frontend.azurewebsites.net
-```
-
-4. Poblar base de datos con speakers iniciales:
-
-```bash
-npm run seed
-```
-
-5. Ejecutar la aplicación:
-
-```bash
+npm run seed    # deletes the characters in the database and loads the 8 default ones
 npm run dev
+curl http://localhost:3004/speakers/catalog
 ```
 
-Para producción:
+The code asks for the model `gemini-2.0-flash-exp`. If Google no longer offers it, change the name in `src/services/geminiService.js`.
 
-```bash
-npm start
-```
+## CI/CD
 
-## Endpoints de la API
+A GitHub Actions workflow runs on every push to `main`:
 
-### Verificación de Salud
+1. **Build:** installs the dependencies on Node 20 and uploads the result as an artifact.
+2. **Deploy:** signs in to Azure with OpenID Connect and publishes the artifact to Azure App Service. OpenID Connect gives the job a short-lived token, so no Azure password is stored in GitHub.
 
-```http
-GET /health
-```
+There are no automated tests, so the workflow only proves that the dependencies install.
 
-### Speakers
+## Known limits
 
-#### Obtener catálogo de speakers
-
-```http
-GET /speakers/catalog
-```
-
-#### Obtener speakers guardados del usuario
-
-```http
-GET /speakers/saved?userId=123
-```
-
-#### Agregar speaker al usuario
-
-```http
-POST /speakers
-Content-Type: application/json
-
-{
-  "userId": "123",
-  "id": "aurora-001",
-  "name": "Aurora",
-  "avatarSeed": "Aurora",
-  "flagEmoji": "🇪🇸"
-}
-```
-
-### Conversaciones (Chats)
-
-#### Obtener sesión de chat
-
-```http
-GET /chat/session/:sessionId
-```
-
-#### Enviar mensaje en chat
-
-```http
-POST /chat/session/:sessionId/message
-Content-Type: application/json
-
-{
-  "userId": "123",
-  "text": "Hola, ¿cómo estás?",
-  "recipientUserId": "123"
-}
-```
-
-#### Obtener chats recientes
-
-```http
-GET /chats/recent?userId=123
-```
-
-### Diccionario
-
-#### Obtener catálogo de diccionarios del usuario
-
-```http
-GET /dictionary/catalog?userId=123
-```
-
-#### Obtener palabras por idioma
-
-```http
-GET /dictionary/words?userId=123&language=Spanish
-```
-
-#### Agregar nueva palabra
-
-```http
-POST /dictionary/words
-Content-Type: application/json
-
-{
-  "userId": "123",
-  "lang": "Spanish",
-  "word": "puerta"
-}
-```
-
-#### Actualizar traducciones pendientes
-
-```http
-POST /dictionary/words/update-translations
-Content-Type: application/json
-
-{
-  "userId": "123"
-}
-```
-
-#### Olvidar (eliminar) palabra
-
-```http
-POST /dictionary/words/:id/forget
-Content-Type: application/json
-
-{
-  "userId": "123",
-  "word": "puerta"
-}
-```
-
-## Autenticación
-
-El servicio utiliza tokens JWT para autenticación. Incluir el token en:
-
-- **API REST**: Encabezado `Authorization: Bearer {token}`
-- **WebSocket**: Parámetro de consulta `token` en la conexión
-
-Ejemplo de payload del token:
-
-```json
-{
-  "sub": "user123",
-  "exp": 1700000000
-}
-```
-
-## Flujo de Datos
-
-### Chat Interactivo
-
-```
-Usuario → POST /chat/session/:sessionId/message
-    ↓
-Auth Middleware → Valida JWT token
-    ↓
-Chat Controller → Receives request
-    ↓
-Chat Service → Guarda mensaje del usuario en MongoDB
-    ↓
-Gemini Service → Llama a Google Gemini API con contexto de speaker
-    ↓
-Chat Service → Guarda respuesta de AI en sesión
-    ↓
-Service Bus → Publica notificación NEW_MESSAGE
-    ↓
-WebSocket Manager → Envia notificación en tiempo real al usuario
-    ↓
-Response → Devuelve mensaje AI al cliente
-```
-
-### Gestión de Diccionario
-
-```
-Usuario → POST /dictionary/words
-    ↓
-Dictionary Service → Guarda palabra en MongoDB
-    ↓
-Gemini Service → Traduce palabra a idiomas del usuario
-    ↓
-Dictionary Service → Actualiza traducciones en Word document
-    ↓
-Service Bus → Publica notificación WORD_SAVED
-    ↓
-Response → Confirma guardado con traducciones
-```
-
-### Service Bus Message Flow
-
-```
-Producer (Chat/Dictionary) → Service Bus Queue
-    ↓
-Consumer Backend → Procesa mensaje
-    ↓
-Table Storage → Persiste notificación
-    ↓
-WebSocket → Envia en tiempo real a usuario conectado
-    ↓
-API REST → Disponible para consultas históricas
-```
-
-## Formatos de Mensajes
-
-### Mensaje de Cola Service Bus (Chat)
-
-```json
-{
-  "type": "NEW_MESSAGE",
-  "userId": "user123",
-  "data": {
-    "sessionId": "chat_aurora-001",
-    "speakerId": "aurora-001",
-    "speakerName": "Aurora",
-    "messagePreview": "¡Hola! ¿Cómo estás hoy?"
-  }
-}
-```
-
-### Mensaje de Cola Service Bus (Dictionary)
-
-```json
-{
-  "type": "WORD_SAVED",
-  "userId": "user123",
-  "data": {
-    "word": "puerta",
-    "language": "Spanish",
-    "wordId": "507f1f77bcf86cd799439011",
-    "translations": [
-      {"language": "English", "word": "door"},
-      {"language": "German", "word": "Tür"}
-    ]
-  }
-}
-```
-
-### Mensaje de Cola Service Bus (Word Forgotten)
-
-```json
-{
-  "type": "WORD_FORGOTTEN",
-  "userId": "user123",
-  "data": {
-    "wordId": "507f1f77bcf86cd799439011",
-    "word": "puerta"
-  }
-}
-```
-
-## Pruebas
-
-Ejecutar pruebas locales:
-
-```bash
-# Test endpoints con curl (desarrollo)
-curl http://localhost:3004/health
-
-# Test Gemini AI integration
-curl http://localhost:3004/debug/gemini
-
-# Test Service Bus connection
-curl http://localhost:3004/debug/servicebus
-```
-
-## Despliegue
-
-### Docker
-
-```bash
-# Construir imagen
-docker build -t conversation-service .
-
-# Ejecutar contenedor
-docker run -p 3004:3004 --env-file .env conversation-service
-```
-
-### Azure App Service
-
-El repositorio incluye workflow de GitHub Actions para despliegue automatizado.
-
-Secretos requeridos en GitHub:
-
-- `AZUREAPPSERVICE_CLIENTID`
-- `AZUREAPPSERVICE_TENANTID`
-- `AZUREAPPSERVICE_SUBSCRIPTIONID`
-
-Variables de entorno requeridas en Azure Portal:
-
-```bash
-MONGO_URI=jdbc:cosmos://...
-GEMINI_API_KEY=AIzaSy...
-SERVICE_BUS_CONNECTION_STRING=Endpoint=sb://...
-JWT_SECRET=tu_secreto_jwt
-CORS_ORIGINS=https://quickspeak-web.azurewebsites.net
-SKIP_MTLS=false
-```
-
-## Variables de Entorno
-
-| Variable | Requerida | Descripción |
-|----------|-----------|-------------|
-| `MONGO_URI` | Sí | Cadena de conexión de MongoDB/Azure Cosmos DB |
-| `GEMINI_API_KEY` | Sí | Clave de API de Google Gemini AI |
-| `SERVICE_BUS_CONNECTION_STRING` | Sí | Cadena de conexión de Azure Service Bus |
-| `JWT_SECRET` | Sí | Clave secreta para validación de tokens JWT |
-| `PORT` | No | Puerto del servidor (default: 3004) |
-| `NODE_ENV` | No | Entorno: development, production (default: development) |
-| `SKIP_MTLS` | No | Saltar validación mTLS en desarrollo (default: true en dev) |
-| `CORS_ORIGINS` | No | Lista de origen CORS permitidos separados por comas |
-| `AZURE_STORAGE_CONNECTION_STRING` | No | Para integración futura con Azure Storage |
-
-## 🛠️ Tecnologías
-
-- **Node.js 18+**: Runtime JavaScript del lado del servidor
-- **Express.js**: Framework web minimalista y flexible
-- **Mongoose**: ODM para MongoDB y Cosmos DB
-- **Google Generative AI API**: Modelo Gemini 2.0 Flash para respuestas inteligentes
-- **Azure Service Bus**: Cola de mensajes para procesamiento asíncrono
-- **JSON Web Tokens**: Estándar para autenticación segura
-- **bcryptjs**: Hashing de contraseñas para seguridad
-- **Helmet**: Seguridad HTTP headers
-- **CORS**: Intercambio de recursos de origen cruzado
-- **Docker**: Containerización
-
-## Configuración de mTLS
-
-Para entornos de producción con Azure App Service y Azure API Management:
-
-1. **Generar certificados** (si no existen):
-```bash
-cd certs
-./generate-certificates.sh
-```
-
-2. **Subir certificados a Azure**:
-   - `server-keystore.p12` → App Service TLS/SSL settings
-   - `apim-client.pfx` → Azure APIM Certificates
-
-3. **Configurar variables**:
-```bash
-# En Azure App Service
-WEBSITE_LOAD_CERTIFICATES=*
-SKIP_MTLS=false
-```
-
-4. **Validar conexión**:
-```bash
-curl -k --cert apim-client-cert.pem --key apim-client-key.pem \
-  https://quickspeak-conversation-service.azurewebsites.net/health
-```
-
-## Seguridad
-
-### Autenticación
-- JWT HS256 con clave compartida entre microservicios
-- Validación de token en middleware `auth.js`
-
-### Autorización
-- User ID extraído del token y validado en cada operación
-- No se permite acceso a datos de otros usuarios
-
-### Encriptación
-- Conexiones SSL/TLS requeridas en producción
-- mTLS opcional para validación de cliente (APIM)
-
-### Rate Limiting
-Implementar en Azure API Management:
-- Policy de throttling en cada endpoint
-- Límites: 100 requests/min por usuario
-
-## Monitoring
-
-### Logs
-La aplicación registra automáticamente:
-- Conexiones de base de datos
-- Llamadas a Gemini AI (duración y errores)
-- Mensajes de Service Bus enviados/recibidos
-- Errores de validación
-
-### Métricas clave a monitorear:
-- Tiempo de respuesta de Gemini API (< 3s)
-- Conexiones activas WebSocket
-- Mensajes en cola Service Bus (< 100)
-- Error rate de endpoints (< 1%)
-
-## Soporte
-
-### Troubleshooting
-**Problema**: Conexión a MongoDB falla
-- **Solución**: Asegurar IP en whitelist de Cosmos DB firewall
-
-**Problema**: Gemini API retorna errores
-- **Solución**: Verificar quota y habilitar API en Google Cloud Console
-
-**Problema**: Service Bus no envía mensajes
-- **Solución**: Validar connection string y existencia de la cola
-
-**Problema**: WebSocket no conecta
-- **Solución**: Verificar token JWT y CORS origins
-
-### Contacto
-Para incidentes en producción, consultar los logs en Azure Monitor o Application Insights.
-
----
-
-**Última actualización**: Noviembre 2025
-**Versión**: 1.0.0
-**Estado**: ✅ Producción Ready
+- **Requests are not authenticated here.** `src/middleware/auth.js` checks JWTs, but no route uses it. The user is whatever `userId` the request says.
+- **The client certificate check does not run on Azure.** It turns itself off on App Service, where Azure ends the TLS connection before the request reaches the app. With the check on outside Azure, the server answers every request with an error, because it only speaks HTTP.
+- The code to add a word to a dictionary exists, but no endpoint calls it.
+- Translations always go to English, French and German.
